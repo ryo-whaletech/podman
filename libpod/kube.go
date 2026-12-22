@@ -1012,7 +1012,11 @@ func containerToV1Container(ctx context.Context, c *Container, getService bool) 
 			kubeContainer.Command = nil
 		}
 
-		if c.WorkingDir() != "/" && imgData.Config.WorkingDir != c.WorkingDir() {
+		imageWorkingDir := imgData.Config.WorkingDir
+		if imageWorkingDir == "" {
+			imageWorkingDir = "/"
+		}
+		if imageWorkingDir != c.WorkingDir() {
 			kubeContainer.WorkingDir = c.WorkingDir()
 		}
 

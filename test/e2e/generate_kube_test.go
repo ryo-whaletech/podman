@@ -62,6 +62,59 @@ var _ = Describe("Podman kube generate", func() {
 		Expect(numContainers).To(Equal(1))
 	})
 
+	DescribeTable("preserves working directory when replaying generated YAML",
+		func(imageWorkingDir, containerWorkingDir, generatedWorkingDir string) {
+			rootfs := filepath.Join(podmanTest.TempDir, "rootfs.tar")
+			fixture := podmanTest.PodmanExitCleanly("create", "--network=none", CITEST_IMAGE).OutputToString()
+			podmanTest.PodmanExitCleanly("export", "--output", rootfs, fixture)
+			podmanTest.PodmanExitCleanly("rm", fixture)
+
+			args := []string{"import", "--quiet"}
+			if imageWorkingDir != "" {
+				args = append(args, "--change", "WORKDIR "+imageWorkingDir)
+			}
+			image := "localhost/kube-workingdir:test"
+			podmanTest.PodmanExitCleanly(append(args, rootfs, image)...)
+			imageDir := podmanTest.PodmanExitCleanly("image", "inspect", "--format", "{{.Config.WorkingDir}}", image)
+			Expect(imageDir.OutputToString()).To(Equal(imageWorkingDir))
+
+			ctrName := "workingdir"
+			args = []string{"create", "--name", ctrName, "--network=none"}
+			if containerWorkingDir != "" {
+				args = append(args, "--workdir", containerWorkingDir)
+			}
+			podmanTest.PodmanExitCleanly(append(args, image, "pwd")...)
+			original := podmanTest.InspectContainer(ctrName)
+			Expect(original).To(HaveLen(1))
+			workingDir := original[0].Config.WorkingDir
+
+			kubeFile := filepath.Join(podmanTest.TempDir, "workingdir.yaml")
+			podmanTest.PodmanExitCleanly("kube", "generate", "--filename", kubeFile, ctrName)
+			data, err := os.ReadFile(kubeFile)
+			Expect(err).ToNot(HaveOccurred())
+			pod := new(v1.Pod)
+			Expect(yaml.Unmarshal(data, pod)).To(Succeed())
+			Expect(pod.Spec.Containers).To(HaveLen(1))
+			Expect(pod.Spec.Containers[0].WorkingDir).To(Equal(generatedWorkingDir))
+			podmanTest.PodmanExitCleanly("rm", ctrName)
+
+			podmanTest.PodmanExitCleanly("kube", "play", "--network=none", "--start=false", kubeFile)
+			replayedName := pod.Name + "-" + pod.Spec.Containers[0].Name
+			replayed := podmanTest.InspectContainer(replayedName)
+			Expect(replayed).To(HaveLen(1))
+			Expect(replayed[0].Config.WorkingDir).To(Equal(workingDir))
+			output := podmanTest.PodmanExitCleanly("start", "--attach", replayedName)
+			Expect(output.OutputToString()).To(Equal(workingDir))
+		},
+		Entry("image working directory unset", "", "", ""),
+		Entry("root with image working directory unset", "", "/", ""),
+		Entry("inherited image working directory", "/home/podman", "", ""),
+		Entry("explicit image working directory", "/home/podman", "/home/podman", ""),
+		Entry("root overriding image working directory", "/home/podman", "/", "/"),
+		Entry("another directory overriding image working directory", "/home/podman", "/tmp", "/tmp"),
+		Entry("explicit root matching image working directory", "/", "/", ""),
+	)
+
 	It("on container with volume emits SELinux note only when rootless and SELinux enabled", func() {
 		vol1 := filepath.Join(podmanTest.TempDir, "vol-selinux-note")
 		err := os.MkdirAll(vol1, 0o755)
